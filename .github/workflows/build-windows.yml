@@ -16,7 +16,7 @@ on:
       upstream_ref:
         description: 'Upstream glabels-qt ref (branch, tag or commit)'
         required: false
-        default: 'master'
+        default: '203c72a1f71e014599c2b46525021a9f43a8a2a8'
       publish_release:
         description: 'Publish a GitHub Release with the artifacts'
         type: boolean
@@ -60,7 +60,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ env.UPSTREAM_REPO }}
-          ref: ${{ github.event.inputs.upstream_ref || 'master' }}
+          ref: ${{ github.event.inputs.upstream_ref || '203c72a1f71e014599c2b46525021a9f43a8a2a8' }}
           path: src
           # Full history: the upstream CMakeLists derives the version number
           # from the commit count, and a shallow clone yields "Unkonwn".
