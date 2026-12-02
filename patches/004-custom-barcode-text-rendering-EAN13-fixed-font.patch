@@ -1,0 +1,640 @@
+diff --git a/model/ModelBarcodeObject.cpp b/model/ModelBarcodeObject.cpp
+--- a/model/ModelBarcodeObject.cpp
++++ b/model/ModelBarcodeObject.cpp
+@@ -46,2 +46,317 @@
+ 
++        int barcodeTextPixelSize( double pointSize )
++        {
++                const double virtualDpi = 72.0;
++                return qMax( 1,
++                             qRound( std::max( pointSize, MIN_POINT_SIZE ) *
++                                     virtualDpi / 72.0 ) );
++        }
++
++
++        class NoTextQtRenderer final : public glbarcode::QtRenderer
++        {
++        public:
++                explicit NoTextQtRenderer( QPainter* painter )
++                : glbarcode::QtRenderer( painter )
++                {
++                }
++
++        private:
++                void drawText( double,
++                               double,
++                               double,
++                               const std::string&,
++                               glbarcode::HAlign ) override
++                {
++                }
++        };
++
++
++        class TextCaptureRenderer final : public glbarcode::Renderer
++        {
++        public:
++                QString text() const
++                {
++                        return mText;
++                }
++
++                QString ean13Digits() const
++                {
++                        // Some backends return three strings, others individual
++                        // digits or a single string. Do not depend on that split.
++                        if ( !mAllDigits || mDigits.size() != 13 )
++                        {
++                                return QString();
++                        }
++                        int sum = 0;
++                        for ( int i = 0; i < 13; ++i )
++                        {
++                                sum += mDigits.at(i).digitValue() * ((i % 2) ? 3 : 1);
++                        }
++                        return (sum % 10 == 0) ? mDigits : QString();
++                }
++
++                bool hasNativeEan13Groups() const
++                {
++                        return mGroupCount == 3 && mGroupLengths[0] == 1 &&
++                               mGroupLengths[1] == 6 && mGroupLengths[2] == 6;
++                }
++        private:
++                void drawBegin( double, double ) override {}
++                void drawEnd() override {}
++                void drawLine( double, double, double, double ) override {}
++                void drawBox( double, double, double, double ) override {}
++                void drawRing( double, double, double, double ) override {}
++                void drawHexagon( double, double, double ) override {}
++
++                void drawText( double,
++                               double,
++                               double,
++                               const std::string& text,
++                               glbarcode::HAlign ) override
++                {
++                        const QString group = QString::fromStdString( text ).trimmed();
++                        mText += QString::fromStdString( text );
++                        if ( group.isEmpty() )
++                        {
++                                return;
++                        }
++                        if ( mGroupCount < 3 )
++                        {
++                                mGroupLengths[mGroupCount] = int(group.size());
++                        }
++                        ++mGroupCount;
++                        for ( const QChar digit : group )
++                        {
++                                if ( digit.isSpace() )
++                                {
++                                        continue;
++                                }
++                                if ( digit < QLatin1Char('0') || digit > QLatin1Char('9') )
++                                {
++                                        mAllDigits = false;
++                                }
++                                else
++                                {
++                                        mDigits += digit;
++                                }
++                        }
++                }
++
++                QString mText;
++                int mGroupCount{ 0 };
++                int mGroupLengths[3]{ 0, 0, 0 };
++                QString mDigits;
++                bool mAllDigits{ true };
++        };
++
++
++        class GraphicsYBoundsRenderer final : public glbarcode::Renderer
++        {
++        public:
++                bool hasGraphics() const
++                {
++                        return mHasGraphics;
++                }
++
++                double minY() const
++                {
++                        return mMinY;
++                }
++
++                double maxY() const
++                {
++                        return mMaxY;
++                }
++
++                bool hasRetailBars() const
++                {
++                        return mHasBars && mMaxX > mMinX &&
++                               mNormalBottom > mMinY && mMaxY > mNormalBottom;
++                }
++                double minX() const { return mMinX; }
++                double maxX() const { return mMaxX; }
++                double normalBottom() const { return mNormalBottom; }
++
++        private:
++                void extendBars( double left, double right, double bottom )
++                {
++                        if ( !mHasBars )
++                        {
++                                mMinX = left;
++                                mMaxX = right;
++                                mNormalBottom = bottom;
++                                mHasBars = true;
++                        }
++                        else
++                        {
++                                mMinX = std::min( mMinX, left );
++                                mMaxX = std::max( mMaxX, right );
++                                mNormalBottom = std::min( mNormalBottom, bottom );
++                        }
++                }
++                void extend( double top, double bottom )
++                {
++                        if ( !mHasGraphics )
++                        {
++                                mMinY = top;
++                                mMaxY = bottom;
++                                mHasGraphics = true;
++                        }
++                        else
++                        {
++                                mMinY = std::min( mMinY, top );
++                                mMaxY = std::max( mMaxY, bottom );
++                        }
++                }
++
++                void drawBegin( double, double ) override {}
++                void drawEnd() override {}
++
++                void drawLine( double x, double y, double w, double h ) override
++                {
++                        extend( y, y + h );
++                        extendBars( x - w/2.0, x + w/2.0, y + h );
++                }
++
++                void drawBox( double x, double y, double w, double h ) override
++                {
++                        extend( y, y + h );
++                        extendBars( x, x + w, y + h );
++                }
++
++                void drawText( double,
++                               double,
++                               double,
++                               const std::string&,
++                               glbarcode::HAlign ) override
++                {
++                }
++
++                void drawRing( double, double y, double r, double w ) override
++                {
++                        const double outerR = r + w/2.0;
++                        extend( y - outerR, y + outerR );
++                }
++
++                void drawHexagon( double, double y, double h ) override
++                {
++                        extend( y, y + h );
++                }
++
++                bool   mHasGraphics{ false };
++                double mMinY{ 0.0 };
++                double mMaxY{ 0.0 };
++                bool   mHasBars{ false };
++                double mMinX{ 0.0 };
++                double mMaxX{ 0.0 };
++                double mNormalBottom{ 0.0 };
++        };
++
++
++        class Ean13PatternRenderer final : public glbarcode::Renderer
++        {
++        public:
++                Ean13PatternRenderer( double left, double right )
++                : mLeft( left ), mModule( (right-left)/95.0 ) {}
++
++                bool matches( const QString& digits ) const
++                {
++                        if ( digits.size() != 13 || mModule <= 0.0 )
++                        {
++                                return false;
++                        }
++                        static const char* const leftOdd[] = {
++                                "0001101", "0011001", "0010011", "0111101", "0100011",
++                                "0110001", "0101111", "0111011", "0110111", "0001011" };
++                        static const char* const leftEven[] = {
++                                "0100111", "0110011", "0011011", "0100001", "0011101",
++                                "0111001", "0000101", "0010001", "0001001", "0010111" };
++                        static const char* const parity[] = {
++                                "LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG",
++                                "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL" };
++                        std::string expected = "101";
++                        const char* pattern = parity[digits.at(0).digitValue()];
++                        for ( int i = 0; i < 6; ++i )
++                        {
++                                const int d = digits.at(i+1).digitValue();
++                                expected += (pattern[i] == 'L') ? leftOdd[d] : leftEven[d];
++                        }
++                        expected += "01010";
++                        for ( int i = 7; i < 13; ++i )
++                        {
++                                const char* code = leftOdd[digits.at(i).digitValue()];
++                                for ( int j = 0; j < 7; ++j )
++                                {
++                                        expected += (code[j] == '0') ? '1' : '0';
++                                }
++                        }
++                        expected += "101";
++                        for ( int i = 0; i < 95; ++i )
++                        {
++                                if ( mBlack[i] != (expected[i] == '1') )
++                                {
++                                        return false;
++                                }
++                        }
++                        return true;
++                }
++
++        private:
++                void mark( double left, double right )
++                {
++                        for ( int i = 0; i < 95; ++i )
++                        {
++                                const double center = mLeft + (i+0.5)*mModule;
++                                if ( center >= left && center <= right )
++                                {
++                                        mBlack[i] = true;
++                                }
++                        }
++                }
++                void drawBegin( double, double ) override {}
++                void drawEnd() override {}
++                void drawLine( double x, double, double w, double ) override
++                {
++                        mark( x-w/2.0, x+w/2.0 );
++                }
++                void drawBox( double x, double, double w, double ) override
++                {
++                        mark( x, x+w );
++                }
++                void drawRing( double, double, double, double ) override {}
++                void drawHexagon( double, double, double ) override {}
++                void drawText( double, double, double, const std::string&,
++                               glbarcode::HAlign ) override {}
++
++                double mLeft;
++                double mModule;
++                bool mBlack[95]{};
++        };
++        QString barcodeHumanReadableText( glbarcode::Barcode* barcode )
++        {
++                TextCaptureRenderer renderer;
++                barcode->render( renderer );
++                return renderer.text();
++        }
++
++
++        bool barcodeGraphicsYBounds( glbarcode::Barcode* barcode,
++                                     double&             minY,
++                                     double&             maxY )
++        {
++                GraphicsYBoundsRenderer renderer;
++                barcode->render( renderer );
++
++                if ( !renderer.hasGraphics() || (renderer.maxY() <= renderer.minY()) )
++                {
++                        return false;
++                }
++
++                minY = renderer.minY();
++                maxY = renderer.maxY();
++                return true;
++        }
++
++
+         void renderBarcodeAtExactSize( QPainter*           painter,
+@@ -53,18 +368,282 @@
+                 const double sourceW = barcode->width();
+                 const double sourceH = barcode->height();
+ 
+                 if ( (sourceW <= 0) || (sourceH <= 0) ||
+                      (targetW.pt() <= 0) || (targetH.pt() <= 0) )
+                 {
+                         return;
+                 }
+ 
++                double sourceTop = 0.0;
++                double sourceGraphicsH = sourceH;
++                double graphicsMinY = 0.0;
++                double graphicsMaxY = 0.0;
++
++                if ( !barcodeHumanReadableText( barcode ).isEmpty() &&
++                     barcodeGraphicsYBounds( barcode, graphicsMinY, graphicsMaxY ) )
++                {
++                        sourceTop = graphicsMinY;
++                        sourceGraphicsH = graphicsMaxY - graphicsMinY;
++                }
++
+                 painter->save();
+-                painter->scale( targetW.pt()/sourceW, targetH.pt()/sourceH );
++                painter->scale( targetW.pt()/sourceW, targetH.pt()/sourceGraphicsH );
++                painter->translate( 0.0, -sourceTop );
+ 
+-                glbarcode::QtRenderer renderer(painter);
++                NoTextQtRenderer renderer(painter);
+                 barcode->render( renderer );
+ 
+                 painter->restore();
+         }
++
++
++        // Draw the same native bars in two clipped vertical bands.  Only the
++        // guard-bar extensions reach into the custom human-readable text band.
++        void renderRetailBarSlice( QPainter* painter, glbarcode::Barcode* barcode,
++                                   double targetW, double sourceW,
++                                   double sourceTop, double sourceBottom,
++                                   double targetTop, double targetBottom )
++        {
++                if ( sourceBottom <= sourceTop || targetBottom <= targetTop )
++                {
++                        return;
++                }
++                painter->save();
++                painter->setClipRect( QRectF( 0, targetTop, targetW,
++                                              targetBottom - targetTop ), Qt::IntersectClip );
++                painter->translate( 0.0, targetTop );
++                painter->scale( targetW/sourceW,
++                                (targetBottom-targetTop)/(sourceBottom-sourceTop) );
++                painter->translate( 0.0, -sourceTop );
++                NoTextQtRenderer renderer( painter );
++                barcode->render( renderer );
++                painter->restore();
++        }
++
++
++        void drawEan13Digits( QPainter* painter, const QString& digits,
++                              const QFont& font, const QColor& color,
++                              double x0, double module, double targetW,
++                              double textTop, double bandH )
++        {
++                // Every digit has a fixed module-relative center. A proportional
++                // font must not move any of the other digits or the guard bars.
++                const QFontMetricsF metrics( font );
++                double widest = 1.0;
++                for ( int i = 0; i < 10; ++i )
++                {
++                        const QString digit( 1, QChar(ushort('0'+i)) );
++                        const double advance = metrics.horizontalAdvance( digit );
++                        const QRectF ink = metrics.boundingRect( digit );
++                        widest = std::max( widest, 2.0*std::max(
++                                advance/2.0, std::max( advance/2.0-ink.left(),
++                                                       ink.right()-advance/2.0 ) ) );
++                }
++                // Use a single scale for all digits, including proportional fonts.
++                const double leadWidth = std::max( 0.0, x0-0.8*module );
++                const double slotW = 6.6*module;
++                const double sx = std::min( 1.0, std::min(slotW, leadWidth)/widest );
++                const double sy = std::min( 1.0, bandH/std::max(1.0, metrics.height()) );
++                if ( sx <= 0.0 || sy <= 0.0 )
++                {
++                        return;
++                }
++                const double baseline = textTop + (bandH-metrics.height()*sy)/2.0 +
++                                        metrics.ascent()*sy;
++                const double leadHalf = widest*sx/2.0;
++                const double leadCenter = std::max( leadHalf,
++                        std::min( x0-5.0*module, leadWidth-leadHalf ) );
++                painter->save();
++                painter->setClipRect( QRectF( 0.0, textTop, targetW, bandH ),
++                                      Qt::IntersectClip );
++                painter->setFont( font );
++                painter->setPen( QPen( color ) );
++                for ( int i = 0; i < 13; ++i )
++                {
++                        const double center = (i == 0) ? leadCenter :
++                                (i <= 6) ? x0+(3.0+7.0*(i-1)+3.5)*module :
++                                           x0+(50.0+7.0*(i-7)+3.5)*module;
++                        const QString digit = digits.mid( i, 1 );
++                        painter->save();
++                        painter->translate( center, baseline );
++                        painter->scale( sx, sy );
++                        painter->drawText( QPointF( -metrics.horizontalAdvance(digit)/2.0, 0.0 ),
++                                           digit );
++                        painter->restore();
++                }
++                painter->restore();
++        }
++        bool renderEan13WithCustomText( QPainter* painter, glbarcode::Barcode* barcode,
++                                        const TextCaptureRenderer& textCapture,
++                                        double targetW, double targetH,
++                                        const QFont& font,
++                                        double textGap, const QColor& color )
++        {
++                GraphicsYBoundsRenderer bounds;
++                barcode->render( bounds );
++                const double sourceW = barcode->width();
++                if ( sourceW <= 0.0 || !bounds.hasRetailBars() )
++                {
++                        return false;
++                }
++
++                const QString digits = textCapture.ean13Digits();
++                if ( digits.isEmpty() )
++                {
++                        return false;
++                }
++                // Recognize other backend text splits from the actual encoded bars.
++                // This prevents a 13-digit Code 128 from being treated as EAN-13.
++                if ( !textCapture.hasNativeEan13Groups() )
++                {
++                        Ean13PatternRenderer pattern( bounds.minX(), bounds.maxX() );
++                        barcode->render( pattern );
++                        if ( !pattern.matches( digits ) )
++                        {
++                                return false;
++                        }
++                }
++
++                // An EAN-13 symbol has 95 modules, excluding quiet zones.
++                // Leave the start, centre and end guards clear of human-readable text.
++                const double sourceModule = (bounds.maxX()-bounds.minX())/95.0;
++                // Preserve the native quiet zone. If a backend supplies no room
++                // for the leading digit, reserve it within the object width.
++                const double extraLead = std::max( 0.0, 8.0*sourceModule-bounds.minX() );
++                const double scaleX = targetW/(sourceW+extraLead);
++                const double shiftX = extraLead*scaleX;
++                const double x0 = bounds.minX()*scaleX+shiftX;
++                const double module = sourceModule*scaleX;
++                const QFontMetricsF metrics( font );
++                const double bandH = std::min( metrics.lineSpacing(), targetH*0.8 );
++                if ( module <= 0.0 || bandH <= 0.0 )
++                {
++                        return false;
++                }
++                const double gap = std::min( std::max( 0.0, textGap ),
++                                             std::max( 0.0, targetH-bandH-std::min(1.0, targetH*0.1) ) );
++                const double nominalTextTop = targetH-bandH;
++                // Negative distances lift the text, not the guard bars.
++                const double textTop = std::max( 0.0, nominalTextTop+std::min(0.0, textGap) );
++                const double barBottom = nominalTextTop-gap;
++                const double guardBottom = nominalTextTop+0.65*bandH;
++
++                painter->save();
++                painter->translate( shiftX, 0.0 );
++                renderRetailBarSlice( painter, barcode, sourceW*scaleX, sourceW,
++                                      bounds.minY(), bounds.normalBottom(), 0.0, barBottom );
++                renderRetailBarSlice( painter, barcode, sourceW*scaleX, sourceW,
++                                      bounds.normalBottom(), bounds.maxY(), barBottom, guardBottom );
++                painter->restore();
++
++                drawEan13Digits( painter, digits, font, color, x0, module,
++                                 targetW, textTop, bandH );
++                return true;
++        }
++
++
++        void renderBarcodeWithTextBand( QPainter*           painter,
++                                        glbarcode::Barcode* barcode,
++                                        Distance            targetW,
++                                        Distance            targetH,
++                                        bool                showText,
++                                        const QString&      fontFamily,
++                                        double              fontSize,
++                                        QFont::Weight       fontWeight,
++                                        bool                italic,
++                                        bool                underline,
++                                        Qt::Alignment       hAlign,
++                                        double              textGapValue,
++                                        const QColor&       color )
++        {
++                if ( (targetW.pt() <= 0) || (targetH.pt() <= 0) )
++                {
++                        return;
++                }
++
++                QString text;
++                TextCaptureRenderer textCapture;
++                if ( showText )
++                {
++                        barcode->render( textCapture );
++                        text = textCapture.text();
++                }
++
++                QFont font;
++                font.setFamily( fontFamily );
++                font.setPixelSize( barcodeTextPixelSize( fontSize ) );
++                font.setWeight( fontWeight );
++                font.setItalic( italic );
++                font.setUnderline( underline );
++
++                // EAN-13 uses fixed digit positions. Font and distance remain
++                // editable; generic left/center/right alignment applies only
++                // to non-retail barcode text.
++                if ( showText && !textCapture.ean13Digits().isEmpty() &&
++                     renderEan13WithCustomText( painter, barcode, textCapture,
++                                                targetW.pt(), targetH.pt(), font,
++                                                textGapValue, color ) )
++                {
++                        return;
++                }
++
++                // Keep positive spacing in the bar layout. Apply a negative
++                // distance separately as an upward text offset.
++                const double textGap = std::max( 0.0, textGapValue );
++                double textBandH = 0.0;
++
++                QFontMetricsF fontMetrics( font );
++                if ( showText && !text.isEmpty() )
++                {
++                        const double maxTextH =
++                                std::max( 0.0, targetH.pt() - textGap );
++                        textBandH =
++                                std::min( fontMetrics.lineSpacing(), maxTextH );
++                }
++
++                const double barcodeH =
++                        targetH.pt() - textBandH - ((textBandH > 0.0) ? textGap : 0.0);
++
++                if ( barcodeH > 0.0 )
++                {
++                        painter->save();
++                        painter->setClipRect( QRectF( 0, 0, targetW.pt(), barcodeH ) );
++                        renderBarcodeAtExactSize( painter,
++                                                  barcode,
++                                                  targetW,
++                                                  Distance::pt( barcodeH ) );
++                        painter->restore();
++                }
++
++                if ( showText && !text.isEmpty() && (textBandH > 0.0) )
++                {
++                        const double textTop = std::max( 0.0, barcodeH + textGap +
++                                                            std::min(0.0, textGapValue) );
++                        const QRectF textRect( 0, textTop, targetW.pt(), textBandH );
++
++                        QTextOption textOption;
++                        textOption.setAlignment( hAlign );
++                        textOption.setWrapMode( QTextOption::NoWrap );
++
++                        QTextLayout layout( text );
++                        layout.setFont( font );
++                        layout.setTextOption( textOption );
++                        layout.setCacheEnabled( true );
++
++                        layout.beginLayout();
++                        QTextLine line = layout.createLine();
++                        if ( line.isValid() )
++                        {
++                                line.setLineWidth( targetW.pt() );
++                                line.setPosition( QPointF( 0, 0 ) );
++                        }
++                        layout.endLayout();
++
++                        painter->save();
++                        painter->setClipRect( textRect );
++                        painter->setPen( QPen( color ) );
++                        layout.draw( painter, QPointF( 0, textTop ) );
++                        painter->restore();
++                }
++        }
+ }
+@@ -411,3 +990,15 @@ namespace glabels::model
+                         painter->setPen( QPen( color ) );
+-                        renderBarcodeAtExactSize( painter, mEditorBarcode.get(), mW, mH );
++                        renderBarcodeWithTextBand( painter,
++                                                   mEditorBarcode.get(),
++                                                   mW,
++                                                   mH,
++                                                   mBcTextFlag,
++                                                   mTextFontFamily,
++                                                   mTextFontSize,
++                                                   mTextFontWeight,
++                                                   mTextFontItalicFlag,
++                                                   mTextFontUnderlineFlag,
++                                                   mTextHAlign,
++                                                   mTextGap,
++                                                   color );
+                 }
+@@ -435,3 +1026,15 @@ namespace glabels::model
+ 
+-                renderBarcodeAtExactSize( painter, bc, mW, mH );
++                renderBarcodeWithTextBand( painter,
++                                           bc,
++                                           mW,
++                                           mH,
++                                           mBcTextFlag,
++                                           mTextFontFamily,
++                                           mTextFontSize,
++                                           mTextFontWeight,
++                                           mTextFontItalicFlag,
++                                           mTextFontUnderlineFlag,
++                                           mTextHAlign,
++                                           mTextGap,
++                                           color );
+         }
